@@ -398,6 +398,31 @@ class TestSafety(Base):
         self.assertIn("field_key_counts", d)
 
 
+class TestForkTranscript(Base):
+    def _fork(self, interleave=False):
+        loc, cli = self.env.add_session(title="fork")
+        tp = os.path.join(self.env.projects, "D--Proj-One", cli + ".jsonl")
+        parent = "99999999-9999-4999-8999-999999999999"
+        rows = [{"type": "user", "sessionId": parent, "cwd": r"D:\Proj\One", "timestamp": "2026-01-01T00:00:00.000Z"}] * 3
+        own = [json.loads(x) for x in open(tp, encoding="utf-8")]
+        if interleave:
+            own.insert(1, rows[0])
+        with open(tp, "w", encoding="utf-8", newline="\n") as f:
+            for r in (own if interleave else rows + own):
+                f.write(json.dumps(r) + "\n")
+        return loc
+
+    def test_fork_with_parent_history_prefix_is_healthy(self):
+        loc = self._fork()
+        r = next(x for x in self.store().all_records() if x.local_id == loc)
+        self.assertEqual(analysis.assess(self.store(), r, deep=True).status, analysis.HEALTHY)
+
+    def test_foreign_entries_after_own_entries_still_conflict(self):
+        loc = self._fork(interleave=True)
+        r = next(x for x in self.store().all_records() if x.local_id == loc)
+        self.assertEqual(analysis.assess(self.store(), r, deep=True).status, analysis.CONFLICT)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

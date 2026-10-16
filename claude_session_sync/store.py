@@ -378,9 +378,10 @@ def inspect_transcript(path: str, cli_id: str, deep: bool = False, needle: str |
         bad = 0
         lines = 0
         found_needle = needle is None
+        seen_own = foreign_after_own = False
 
         def feed(line: bytes, is_edge: bool):
-            nonlocal first_ts, last_ts, bad, lines, found_needle
+            nonlocal first_ts, last_ts, bad, lines, found_needle, seen_own, foreign_after_own
             if not line.strip():
                 return
             lines += 1
@@ -395,6 +396,10 @@ def inspect_transcript(path: str, cli_id: str, deep: bool = False, needle: str |
                 sid = o.get("sessionId")
                 if isinstance(sid, str):
                     ids.add(sid)
+                    if sid == cli_id:
+                        seen_own = True
+                    elif seen_own:
+                        foreign_after_own = True      # parent history may only come BEFORE the session's own entries
                 c = o.get("cwd")
                 if isinstance(c, str):
                     cwds.add(c)
@@ -442,8 +447,13 @@ def inspect_transcript(path: str, cli_id: str, deep: bool = False, needle: str |
         info["cwds"] = sorted(cwds)
         info["first_ts"], info["last_ts"] = first_ts, last_ts
         if ids and ids != {cli_id}:
-            info["ok"] = False
-            info["problems"].append("contains entries for a different session id: " + ", ".join(sorted(ids - {cli_id})[:3]))
+            foreign = sorted(ids - {cli_id})
+            if cli_id in ids and not foreign_after_own:
+                # a fork / branch: Claude Code starts the new file with a copy of the parent's history
+                info["forked_from"] = foreign
+            else:
+                info["ok"] = False
+                info["problems"].append("contains entries for a different session id: " + ", ".join(foreign[:3]))
         if needle:
             info["needle_found"] = found_needle if deep else None
             if deep and not found_needle:
