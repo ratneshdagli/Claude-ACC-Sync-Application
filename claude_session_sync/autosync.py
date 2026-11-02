@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 
-from . import desktop, executor, planner, schema, service, winproc
+from . import desktop, environment, executor, planner, schema, service, winproc
 from .common import ToolError, iso_now, read_json
 from .executor import Ctx
 from .planner import CREATE, UPDATE, Options
@@ -86,6 +86,8 @@ def run_once(ctx: Ctx, *, log=print, origin: str = "auto", dry_run: bool = False
         return res
 
     live = ctx.is_live()
+    if live and ctx.inst is ctx.real:
+        environment.refresh(ctx.inst)        # survive Desktop updates that move the exe or the data folder
     if live and not dry_run:
         if desktop.desktop_processes(ctx.inst):
             return done("skipped", "Claude Desktop is running")
@@ -99,6 +101,12 @@ def run_once(ctx: Ctx, *, log=print, origin: str = "auto", dry_run: bool = False
                                        f"conventions this tool relies on ({', '.join(pr.missing)}). Nothing was changed. "
                                        "Run a manual preview, or set ignore_probe once you have checked it.")
     store = service.load_store(ctx)
+    if live and not store.accounts:
+        # Never report "ok, nothing to do" when the store simply was not found (e.g. Desktop moved its data folder).
+        msg = (f"no Claude accounts found under {ctx.inst.sessions_root}. Claude Desktop may have moved its data "
+               "folder; run `claude-session-sync scan`.")
+        res["errors"].append(msg)
+        return done("error", msg)
     routes, notes = resolve_routes(store, cfg)
     res["notes"] += notes
     cutoff = 0
@@ -279,6 +287,7 @@ def watch(ctx: Ctx, *, log=print, stop: threading.Event | None = None, max_secon
     prev: bool | None = None
     due: float | None = None
     last_beat = 0.0
+    last_refresh = time.time()
     t_end = time.time() + max_seconds if max_seconds else None
     log(f"watcher started (pid {os.getpid()}); mirroring when Claude Desktop is closed")
     try:
@@ -292,6 +301,12 @@ def watch(ctx: Ctx, *, log=print, stop: threading.Event | None = None, max_secon
                 break
             if t_end and time.time() > t_end:
                 break
+            if ctx.is_live() and ctx.inst is ctx.real and time.time() - last_refresh > 60:
+                last_refresh = time.time()
+                try:
+                    environment.refresh(ctx.inst)      # Desktop updates change its exe path; keep process detection valid
+                except Exception:
+                    pass
             running = is_running()
             cfg = st.auto_config()
             settle = max(1, int(cfg["settle_seconds"]))

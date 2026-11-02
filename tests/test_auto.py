@@ -297,5 +297,35 @@ class TestAutostart(AutoBase):
         self.assertIn("watch", " ".join(argv))
 
 
+class TestRelocatedDataFolder(AutoBase):
+    """Desktop 3.x moved its data to %LOCALAPPDATA%\Claude-Data\<pfn lower>; the watcher must follow it and never say 'ok' blindly."""
+
+    def test_detect_prefers_relocated_folder_and_falls_back(self):
+        from claude_session_sync import environment
+        la = os.path.join(self.tmp, "la")
+        pfn = "Claude_abc123"
+        old = os.path.join(la, "Packages", pfn, "LocalCache", "Roaming", "Claude")
+        new = os.path.join(la, "Claude-Data", pfn.lower())
+        os.makedirs(old)
+        msix = {"version": "3.0", "pfn": pfn, "full": None, "loc": None}
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": la, "APPDATA": os.path.join(self.tmp, "ra")}),                 mock.patch.object(environment, "_find_msix", lambda: msix):
+            self.assertEqual(environment.detect().data_root, old)                          # 2.x layout
+            os.makedirs(os.path.join(new, "claude-code-sessions"))
+            open(os.path.join(old, ".user-data-left." + pfn.lower()), "w").close()
+            inst = environment.detect()
+            self.assertEqual(inst.data_root, new)                                          # 3.x layout
+            self.assertEqual(inst.sessions_root, os.path.join(new, "claude-code-sessions"))
+
+    def test_missing_store_is_an_error_not_ok(self):
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(os.path.join(empty, "claude-code-sessions"))
+        ctx = service.make_ctx(empty, self.env.home, self.env.state, log=lambda m: None)
+        ctx.is_live = lambda: True
+        with mock.patch.object(autosync.desktop, "desktop_processes", return_value=[]),                 mock.patch.object(autosync.desktop, "running_inside_desktop", return_value=False),                 mock.patch.object(autosync.environment, "refresh", lambda i: i),                 mock.patch.object(autosync.schema, "probe_app", return_value=schema.ProbeResult(status="verified")):
+            res = autosync.run_once(ctx, log=lambda m: None)
+        self.assertEqual(res["status"], "error")
+        self.assertIn("no Claude accounts found", res["errors"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

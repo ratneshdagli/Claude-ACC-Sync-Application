@@ -166,7 +166,8 @@ def assess(store: Store, rec: Record, deep: bool = False, claims: dict | None = 
                   f"{r.local_id} lists this CLI session as a prior id: this record points at an older link of the chain",
                   STALE)
     for r in store.all_records():
-        if r.account_id != rec.account_id and r.local_id == rec.local_id and r.cli_id and r.cli_id != cli:
+        if r.account_id != rec.account_id and r.local_id == rec.local_id and r.cli_id and r.cli_id != cli \
+                and r.cli_id not in rec.prior_ids and cli not in r.prior_ids:  # same chain, not a different conversation
             a.add("error", "local-id-collision",
                   f"account {r.account_id[:8]} uses the same local id for a DIFFERENT conversation ({r.cli_id[:8]})",
                   CONFLICT)

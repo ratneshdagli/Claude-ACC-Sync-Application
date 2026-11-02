@@ -201,6 +201,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("launch", help="sync (if Desktop is closed), then start Claude Desktop")
 
+    s = sub.add_parser("bridge", help="let a Claude Code session and a Codex thread message each other",
+                       description="Claude -> Codex: ask-codex.  Codex -> Claude: to-claude (mailbox) + inbox --watch.")
+    s.add_argument("action", choices=["codex-list", "set-codex", "ask-codex", "to-claude", "inbox", "status"])
+    s.add_argument("text", nargs="?", help="message text, or '-' to read it from stdin (set-codex: the thread title or id)")
+    s.add_argument("--to", help="ask-codex: Codex thread title or id (default: the one set with set-codex)")
+    s.add_argument("--from", dest="sender", help="who is sending (shown to the receiver)")
+    s.add_argument("--allow-edits", action="store_true", help="ask-codex: let Codex write files (default: read-only)")
+    s.add_argument("--force", action="store_true", help="ask-codex: send even if the thread looks mid-turn")
+    s.add_argument("--timeout", type=int, default=900, help="ask-codex: seconds to wait for the answer")
+    s.add_argument("--watch", action="store_true", help="inbox: keep running, one line per new message (for Monitor)")
+    s.add_argument("--peek", action="store_true", help="inbox: show messages without marking them read")
+    s.add_argument("-q", "--query", help="codex-list: filter by title text")
+
     s = sub.add_parser("gui", help="open the graphical interface")
     s.add_argument("--no-browser", action="store_true", help="only print the URL")
     s.add_argument("--port", type=int, default=0)
@@ -618,7 +631,8 @@ def cmd_auto(a, ctx):
                 print("     " + x)
         return 0
     if act == "run":
-        res = autosync.run_once(ctx, log=ctx.log, origin="manual", dry_run=a.dry_run)
+        res = (autosync.run_once(ctx, log=ctx.log, origin="manual", dry_run=True) if a.dry_run
+               else autosync.run_with_retry(ctx, log=ctx.log, origin="manual"))  # retry: the watcher may hold the lock
         if a.json:
             return emit_json(res)
         render_run(res)
@@ -661,7 +675,7 @@ def cmd_launch(a, ctx):
     if desktop.is_running(ctx.inst):
         print("Claude Desktop is already running - nothing to do. (With the watcher on, sessions are mirrored when you quit it.)")
         return 0
-    res = autosync.run_once(ctx, log=ctx.log, origin="manual")
+    res = autosync.run_with_retry(ctx, log=ctx.log, origin="manual")
     render_run(res)
     if desktop.start_desktop(ctx.inst):
         print("Claude Desktop started.")
@@ -670,10 +684,67 @@ def cmd_launch(a, ctx):
     return 1
 
 
+def _text_arg(a) -> str:
+    if a.text == "-":
+        try:
+            sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")   # PowerShell pipes add a BOM
+        except Exception:
+            pass
+        return sys.stdin.read().lstrip("﻿")
+    if not a.text:
+        raise ToolError("message text missing (pass it as an argument, or '-' to read stdin)")
+    return a.text
+
+
+def cmd_bridge(a, ctx):
+    from . import bridge
+    st = ctx.state
+    act = a.action
+    if act == "codex-list":
+        rows = bridge.codex_threads(a.query, limit=25)
+        if a.json:
+            return emit_json(rows)
+        cur = bridge.get_settings(st).get("codex_target")
+        for t in rows:
+            age = t["seconds_since_write"]
+            busy = "" if age is None or age >= bridge.BUSY_SECONDS else "  [writing now]"
+            print(f"{t['id']}  {trunc(t['title'], 62)}{busy}")
+            print(f"    {t['cwd']}")
+        print(f"\ndefault target: {cur or '(none; use set-codex <title or id>)'}")
+    elif act == "set-codex":
+        t = bridge.resolve_thread(_text_arg(a))
+        bridge.set_settings(st, codex_target=t["id"], codex_target_title=t["title"])
+        print(f"Default Codex thread: {t['title']}  ({t['id']})")
+    elif act == "ask-codex":
+        r = bridge.ask_codex(st, _text_arg(a), a.to, a.sender or "Claude Code session", a.allow_edits, a.timeout,
+                             a.force, log=lambda m: print(m, file=sys.stderr))
+        if a.json:
+            return emit_json(r)
+        print(r["reply"])
+    elif act == "to-claude":
+        m = bridge.post_to_claude(st, _text_arg(a), a.sender or "Codex")
+        print(f"Delivered to the Claude mailbox as message #{m['n']}.")
+    elif act == "inbox":
+        if a.watch:
+            try:
+                bridge.watch_inbox(st)
+            except KeyboardInterrupt:
+                return 0
+        msgs = bridge.read_inbox(st, mark_read=not a.peek)
+        if a.json:
+            return emit_json(msgs)
+        print("\n".join(bridge.fmt_message(m) for m in msgs) or "(no new messages)")
+    elif act == "status":
+        s = bridge.get_settings(st)
+        print(f"default Codex thread : {s.get('codex_target_title') or '(not set)'}  {s.get('codex_target') or ''}")
+        print(f"codex.exe            : {bridge.find_codex()}")
+        print(f"mailbox              : {st.root}\\bridge\\to-claude.jsonl  ({len(bridge.read_inbox(st, mark_read=False))} unread)")
+
+
 COMMANDS = {"scan": cmd_scan, "accounts": cmd_accounts, "sessions": cmd_sessions, "preview": cmd_preview,
             "sync": cmd_sync, "verify": cmd_verify, "backup": cmd_backup, "rollback": cmd_rollback,
             "restore": cmd_restore, "history": cmd_history, "report": cmd_report, "label": cmd_label,
-            "desktop": cmd_desktop, "gui": cmd_gui, "auto": cmd_auto, "watch": cmd_watch, "launch": cmd_launch}
+            "desktop": cmd_desktop, "gui": cmd_gui, "auto": cmd_auto, "watch": cmd_watch, "launch": cmd_launch, "bridge": cmd_bridge}
 
 
 def main(argv=None) -> int:

@@ -129,7 +129,17 @@ def detect(data_root: str | None = None, claude_home: str | None = None) -> Inst
             inst.exe_path = exe if os.path.exists(exe) else None
         if localappdata:
             phys = os.path.join(localappdata, "Packages", msix["pfn"], "LocalCache", "Roaming", "Claude")
-            if os.path.isdir(phys):
+            # Claude Desktop 3.x moved the user data out of the package to %LOCALAPPDATA%\Claude-Data\<pfn, lower case>
+            # and left a ".user-data-left.<pfn>" marker behind in the old folder.  Prefer the new folder when it holds
+            # the session store (or the marker says the data left); otherwise fall back to the 2.x location.
+            moved = os.path.join(localappdata, "Claude-Data", msix["pfn"].lower())
+            left = os.path.isdir(phys) and any(n.startswith(".user-data-left") for n in os.listdir(phys))
+            if os.path.isdir(os.path.join(moved, "claude-code-sessions")) or (left and os.path.isdir(moved)):
+                inst.data_root = moved
+                inst.data_root_source = "Claude-Data (relocated by Claude Desktop 3.x)"
+                if left:
+                    inst.notes.append("Claude Desktop moved its data to " + moved + " (the old package folder is empty).")
+            elif os.path.isdir(phys):
                 inst.data_root = phys
                 inst.data_root_source = "MSIX package LocalCache\\Roaming (physical path)"
     else:
@@ -179,6 +189,18 @@ def detect(data_root: str | None = None, claude_home: str | None = None) -> Inst
         inst.notes.append("claude-code-sessions folder does not exist yet (no Code-tab session was ever created).")
     if not os.path.isdir(inst.projects_root):
         inst.notes.append(f"Claude Code projects folder not found: {inst.projects_root}")
+    return inst
+
+
+def refresh(inst: Installation) -> Installation:
+    """Re-detect the real installation and update ``inst`` in place.
+
+    A long-running watcher must survive a Claude Desktop update: the package folder, exe path and (as seen in 3.x)
+    the data root can all change.  In place, so every holder of the object (ctx.inst / ctx.real) sees the change.
+    """
+    _find_msix.cache_clear()
+    fresh = detect(claude_home=inst.claude_home)
+    inst.__dict__.update(fresh.__dict__)
     return inst
 
 

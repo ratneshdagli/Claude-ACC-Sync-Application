@@ -143,6 +143,15 @@ If you move the tool's folder, run `auto enable` again.
 
 ---
 
+## Claude Code ↔ Codex bridge (optional)
+
+A Claude Code session open in Claude Desktop can hand work to a specific Codex thread open in the Codex / ChatGPT app,
+and Codex can send messages back, via `claude-session-sync.cmd bridge …`. Claude → Codex resumes that Codex thread by id
+(read-only unless you allow edits) and returns the answer; Codex → Claude uses a mailbox that the Claude session watches.
+Neither transcript is written to directly. Setup and ready-to-paste prompts: [docs/BRIDGE.md](docs/BRIDGE.md).
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
